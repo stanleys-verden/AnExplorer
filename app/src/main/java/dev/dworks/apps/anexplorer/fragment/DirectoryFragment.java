@@ -92,6 +92,8 @@ import dev.dworks.apps.anexplorer.provider.ExplorerProvider;
 import dev.dworks.apps.anexplorer.provider.ExternalStorageProvider;
 import dev.dworks.apps.anexplorer.provider.RecentsProvider;
 import dev.dworks.apps.anexplorer.provider.RecentsProvider.StateColumns;
+import dev.dworks.apps.anexplorer.root.RootCommands;
+import dev.dworks.apps.anexplorer.root.RootShell;
 import dev.dworks.apps.anexplorer.setting.SettingsActivity;
 import dev.dworks.apps.anexplorer.ui.CompatTextView;
 import dev.dworks.apps.anexplorer.ui.MaterialProgressBar;
@@ -1091,8 +1093,17 @@ public class DirectoryFragment extends RecyclerFragment implements MenuItem.OnMe
 			if(null == root){
 				return;
 			}
-			if(root.isRootedStorage() && !isRooted()){
-				mEmptyView.setText("Your phone is not rooted!");
+			if(root.isRootedStorage()){
+				Boolean access = RootShell.cachedAccess();
+				if (!isRooted() && (access == null || !access.booleanValue())) {
+					mEmptyView.setText("Your phone is not rooted!");
+				} else if (access != null && !access.booleanValue()) {
+					mEmptyView.setText("Root access was denied or failed.");
+				} else if (!RootCommands.lastListSucceeded()) {
+					mEmptyView.setText("Could not read the root filesystem.");
+				} else {
+					mEmptyView.setText(R.string.empty);
+				}
 			} else if(root.isNetworkStorage()){
 				mEmptyView.setText("Couldnt connect to the server!");
 			} else  {

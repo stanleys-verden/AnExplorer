@@ -3,14 +3,11 @@ package dev.dworks.apps.anexplorer.root;
 import java.io.File;
 
 import dev.dworks.apps.anexplorer.misc.FileUtils;
-import dev.dworks.apps.anexplorer.misc.LogUtils;
 
-import static dev.dworks.apps.anexplorer.root.RootCommands.getTimeinMillis;
 import static java.io.File.separatorChar;
 
 public class RootFile {
 
-	private String[] array;
 	private boolean isValid = true;
 	private String  name = "";
 	private String permission = "";
@@ -18,52 +15,83 @@ public class RootFile {
     private int type = 0;
     private String path;
     private long lastModified = 0;
+    private boolean resolved = false;
 
     public RootFile(String path) {
     	this.path = fixSlashes(path);
-		name = FileUtils.getName(path);
+		name = FileUtils.getName(this.path);
+        if (name == null || name.length() == 0) {
+            name = "/";
+        }
 	}
+
+    public void resolve() {
+        if (resolved) {
+            return;
+        }
+        applyStat(RootCommands.stat(this.path));
+        resolved = true;
+    }
+
+    public RootFile(RootFile target, RootLsParser.Entry entry) {
+        applyEntry(target.getAbsolutePath(), entry, false);
+    }
+
+    public RootFile(RootLsParser.Entry entry) {
+        applyEntry("", entry, true);
+    }
     
 	public RootFile(RootFile target, String result) {
-    	array = result.split("\\s+");
-		int arrayLength = array.length;
-		LogUtils.LOGD("root", result+":"+ array.length);
-        if(array.length > 3) {
-			String trimName = "";
-			String date = "";
-        	permission = array[0];
-        	
-			boolean isDirectory = permission.startsWith("d");
-			boolean isLink = permission.startsWith("l");
-			if(isDirectory){
-				trimName = array[arrayLength - 1];
-				//name = trimName.endsWith("/") ? trimName.substring(0, length -1) : trimName;
-				name = trimName;
-				type = 0;
-				date = array[arrayLength - 3] + " " + array[arrayLength - 2];
-			} else if(isLink){
-				trimName = array[arrayLength - 3];
-				name = trimName;
-				type = 0;
-				date = array[arrayLength - 5] + " " + array[arrayLength - 4];
-			} else {
-				trimName = array[arrayLength - 1];
-				name = trimName;
-				type = 1;
-				length = Long.valueOf(array[arrayLength - 4]);
-				date = array[arrayLength - 3] + " " + array[arrayLength - 2];
-			}
-			lastModified = getTimeinMillis(date);
-			path = fixSlashes(target.getAbsolutePath() + File.separator + name);
+        RootLsParser.Entry entry = RootLsParser.parse(result);
+        if (entry == null) {
+            isValid = false;
+            return;
         }
-        else{
-        	isValid =  false;
-        }
+        applyEntry(target.getAbsolutePath(), entry, false);
 	}
 
     public RootFile(String target, String result) {
         name = result;
-        path = fixSlashes(target + File.separator +  name);
+        path = fixSlashes(RootPaths.join(target, name));
+        applyStat(RootCommands.stat(path));
+    }
+
+    private void applyEntry(String parentPath, RootLsParser.Entry entry, boolean absoluteName) {
+        permission = entry.permissions;
+        name = entry.name;
+        length = entry.size;
+        lastModified = entry.lastModified;
+        type = entry.isDirectoryLike() ? 0 : 1;
+        if (absoluteName || (name != null && name.startsWith("/"))) {
+            path = fixSlashes(name);
+            name = FileUtils.getName(path);
+            if (name == null || name.length() == 0) {
+                name = "/";
+            }
+        } else {
+            path = fixSlashes(RootPaths.join(parentPath, name));
+        }
+        isValid = true;
+        resolved = true;
+    }
+
+    private void applyStat(RootLsParser.Entry entry) {
+        if (entry == null) {
+            // Keep the path usable so the root folder can still open and list.
+            isValid = true;
+            type = 0;
+            resolved = true;
+            return;
+        }
+        permission = entry.permissions;
+        length = entry.size;
+        lastModified = entry.lastModified;
+        type = entry.isDirectoryLike() ? 0 : 1;
+        isValid = true;
+        if (entry.name != null && entry.name.length() > 0 && !entry.name.equals(path)
+                && !entry.name.startsWith("/")) {
+            name = entry.name;
+        }
     }
 	
 	public boolean isValid() {
@@ -89,6 +117,10 @@ public class RootFile {
 	public boolean canWrite() {
 		return true;
 	}
+
+    public String getPermission() {
+        return permission;
+    }
 
 	// Removes duplicate adjacent slashes and any trailing slash.
 	private static String fixSlashes(String origPath) {

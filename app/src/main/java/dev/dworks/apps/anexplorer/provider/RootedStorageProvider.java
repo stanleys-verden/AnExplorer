@@ -28,13 +28,13 @@ import android.os.ParcelFileDescriptor;
 import androidx.collection.ArrayMap;
 import android.text.TextUtils;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.List;
 import java.util.Map;
-import java.util.Scanner;
 
 import dev.dworks.apps.anexplorer.BuildConfig;
 import dev.dworks.apps.anexplorer.R;
@@ -50,6 +50,9 @@ import dev.dworks.apps.anexplorer.model.DocumentsContract.Root;
 import androidx.annotation.GuardedBy;
 import dev.dworks.apps.anexplorer.root.RootCommands;
 import dev.dworks.apps.anexplorer.root.RootFile;
+import dev.dworks.apps.anexplorer.root.RootLsParser;
+import dev.dworks.apps.anexplorer.root.RootPaths;
+import dev.dworks.apps.anexplorer.setting.SettingsActivity;
 
 import static dev.dworks.apps.anexplorer.DocumentsApplication.isTelevision;
 
@@ -180,7 +183,8 @@ public class RootedStorageProvider extends StorageProvider {
         if (target == null) {
             return null;
         }
-        target = new RootFile(target.getAbsolutePath() + path);
+        target = new RootFile(RootPaths.join(target.getAbsolutePath(), path));
+        target.resolve();
         return target;
     }
 
@@ -279,7 +283,7 @@ public class RootedStorageProvider extends StorageProvider {
 
             // If conflicting file, try adding counter suffix
             int n = 0;
-            while (file.exists() && n++ < 32) {
+            while (RootCommands.exists(file.getPath()) && n++ < 32) {
                 file = new File(path, FileUtils.addExtension(mimeType, displayName + " (" + n + ")"));
             }
 
@@ -290,6 +294,7 @@ public class RootedStorageProvider extends StorageProvider {
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to touch " + file + ": " + e);
             }
+            displayName = file.getName();
         }
         notifyDocumentsChanged(docId);
         return getDocIdForRootFile(new RootFile(path, displayName));
@@ -371,19 +376,17 @@ public class RootedStorageProvider extends StorageProvider {
         final MatrixCursor result = new DirectoryCursor(
                 resolveDocumentProjection(projection), parentDocumentId, parent);
         try {
-            BufferedReader br = RootCommands.listFiles(parent.getPath());
-            if (null != br){
-            	Scanner scanner = new Scanner(br);
-            	while (scanner.hasNextLine()) {
-            	  String line = scanner.nextLine();
-            	  try {
-            		  includeRootFile(result, null, new RootFile(parent, line));
-            	  } catch (Exception e) {
-            		  e.printStackTrace();
-            	  }
-
-            	}
-            	scanner.close();
+            boolean showHidden = SettingsActivity.getDisplayFileHidden(getContext());
+            List<RootLsParser.Entry> entries = RootCommands.listEntries(parent.getPath(), showHidden);
+            if (entries == null) {
+                return result;
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                try {
+                    includeRootFile(result, null, new RootFile(parent, entries.get(i)));
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
             }
 		} catch (Exception e) {
 			e.printStackTrace();
@@ -403,19 +406,23 @@ public class RootedStorageProvider extends StorageProvider {
         }
 
         try {
-            BufferedReader br = RootCommands.findFiles(parent.getPath(), query);
-            if (null != br){
-                Scanner scanner = new Scanner(br);
-                while (scanner.hasNextLine()) {
-                    String line = scanner.nextLine();
-                    try {
-                        includeRootFile(result, null, new RootFile(parent, line));
-                    } catch (Exception e) {
-                        CrashReportingManager.logException(e);
-                    }
-
+            boolean showHidden = SettingsActivity.getDisplayFileHidden(getContext());
+            List<RootLsParser.Entry> entries = RootCommands.findEntries(parent.getPath(), query);
+            for (int i = 0; i < entries.size(); i++) {
+                RootLsParser.Entry entry = entries.get(i);
+                String displayName = entry.name;
+                int slash = displayName.lastIndexOf('/');
+                if (slash >= 0 && slash < displayName.length() - 1) {
+                    displayName = displayName.substring(slash + 1);
                 }
-                scanner.close();
+                if (!showHidden && displayName.startsWith(".")) {
+                    continue;
+                }
+                try {
+                    includeRootFile(result, null, new RootFile(entry));
+                } catch (Exception e) {
+                    CrashReportingManager.logException(e);
+                }
             }
         } catch (Exception e) {
             CrashReportingManager.logException(e);
@@ -434,15 +441,24 @@ public class RootedStorageProvider extends StorageProvider {
             String documentId, String mode, CancellationSignal signal)
             throws FileNotFoundException {
         final RootFile file = getRootFileForDocId(documentId);
-        InputStream is = RootCommands.getFile(file.getPath());
-
+        final int modeBits = ParcelFileDescriptorUtil.parseMode(mode);
         try {
-            return ParcelFileDescriptorUtil.pipeFrom(is);
+            if (modeBits == ParcelFileDescriptor.MODE_READ_ONLY) {
+                InputStream is = RootCommands.getFile(file.getPath());
+                if (is == null) {
+                    throw new FileNotFoundException("Failed to open " + file.getPath());
+                }
+                return ParcelFileDescriptorUtil.pipeFrom(is);
+            }
+
+            OutputStream os = RootCommands.openOutputStream(file.getPath());
+            if (os == null) {
+                throw new FileNotFoundException("Failed to open for writing " + file.getPath());
+            }
+            return ParcelFileDescriptorUtil.pipeTo(os);
         } catch (IOException e) {
-            // TODO Auto-generated catch block
-            e.printStackTrace();
+            throw new FileNotFoundException("Failed to open " + file.getPath() + ": " + e);
         }
-        return ParcelFileDescriptor.open(new File(file.getPath()), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
     @Override

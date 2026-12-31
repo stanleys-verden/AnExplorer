@@ -67,6 +67,7 @@ import dev.dworks.apps.anexplorer.DocumentsApplication;
 import dev.dworks.apps.anexplorer.R;
 import dev.dworks.apps.anexplorer.model.DocumentsContract;
 import dev.dworks.apps.anexplorer.model.RootInfo;
+import dev.dworks.apps.anexplorer.root.RootShell;
 import dev.dworks.apps.anexplorer.setting.SettingsActivity;
 
 import static android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES;
@@ -210,13 +211,17 @@ public class Utils extends UtilsFlavour{
     }
     
     public static boolean isRooted(){
+        if (RootShell.isSuPresent()) {
+            return true;
+        }
         for (String p : Utils.BinaryPlaces) {
             File su = new File(p + "su");
-            if (su.exists()) {
+            if (su.exists() || su.canExecute()) {
                 return true;
             }
         }
-        return false;//RootTools.isRootAvailable();
+        Boolean cached = RootShell.cachedAccess();
+        return cached != null && cached.booleanValue();
     }
     
     public static String formatTime(Context context, long when) {
