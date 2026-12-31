@@ -284,8 +284,7 @@ public class NoteActivity extends ActionBarActivity implements TextWatcher {
         protected Void doInBackground(Void... params) {
             String authority = uri.getAuthority();
             if(authority.equalsIgnoreCase(RootedStorageProvider.AUTHORITY)){
-                InputStream is = RootCommands.putFile(getPath(uri), mInput.getText().toString());
-                if(null == is){
+                if(!RootCommands.writeFile(getPath(uri), mInput.getText().toString())){
                     errorMsg = "Unable to save file";
                 }
                 return null;

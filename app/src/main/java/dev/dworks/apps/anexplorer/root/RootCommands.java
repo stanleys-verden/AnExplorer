@@ -24,131 +24,218 @@ import android.util.Log;
 import com.stericson.RootTools.RootTools;
 
 import java.io.BufferedReader;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.text.SimpleDateFormat;
+import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.List;
 
 public class RootCommands {
 
-    private static final String UNIX_ESCAPE_EXPRESSION = "(\\(|\\)|\\[|\\]|\\s|\'|\"|`|\\{|\\}|&|\\\\|\\?)";
-    private static SimpleDateFormat simpledateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm");
-
-    private static String getCommandLineString(String input) {
-        return input.replaceAll(UNIX_ESCAPE_EXPRESSION, "\\\\$1");
-    }
+    private static final String TAG = "RootCommands";
 
     public static InputStream getFile(String path) {
-        InputStream in = null;
-
         try {
-            in = openFile("cat " + getCommandLineString(path));
+            return RootShell.openRead(path);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "Unable to read " + path, e);
+            return null;
         }
+    }
 
-        return in;
+    public static InputStream openInputStream(String path) {
+        return getFile(path);
+    }
+
+    public static OutputStream openOutputStream(String path) {
+        try {
+            ensureWritable(path);
+            return RootShell.openWrite(path);
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to write " + path, e);
+            return null;
+        }
+    }
+
+    public static boolean writeFile(String path, String text) {
+        OutputStream out = null;
+        try {
+            out = openOutputStream(path);
+            if (out == null) {
+                return false;
+            }
+            byte[] bytes = (text == null ? "" : text).getBytes("UTF-8");
+            out.write(bytes);
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to save " + path, e);
+            return false;
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     public static InputStream putFile(String path, String text) {
-        InputStream in = null;
-
-        try {
-            in = openFile("echo \"" + text + "\" > " + getCommandLineString(path));
-        } catch (Exception e) {
-            e.printStackTrace();
+        if (!writeFile(path, text)) {
+            return null;
         }
-
-        return in;
+        return new ByteArrayInputStream(new byte[0]);
     }
 
     public static BufferedReader listFiles(String path) {
-        BufferedReader in = null;
-
-        try {
-            in = execute("ls -ls " + getCommandLineString(path));
-        } catch (Exception e) {
-            e.printStackTrace();
+        RootShell.Result result = RootShell.run("ls -la " + RootPaths.quote(path));
+        if (!result.isSuccess()) {
+            return null;
         }
+        return readerFor(result.stdout);
+    }
 
-        return in;
+    private static volatile boolean sLastListSucceeded = true;
+
+    public static boolean lastListSucceeded() {
+        return sLastListSucceeded;
+    }
+
+    public static List<RootLsParser.Entry> listEntries(String path, boolean showHidden) {
+        ArrayList<RootLsParser.Entry> entries = new ArrayList<RootLsParser.Entry>();
+        RootShell.Result result = RootShell.run("ls -la " + RootPaths.quote(path));
+        if (!result.isSuccess()) {
+            sLastListSucceeded = false;
+            return null;
+        }
+        sLastListSucceeded = true;
+        List<String> lines = result.stdoutLines();
+        for (int i = 0; i < lines.size(); i++) {
+            RootLsParser.Entry entry = RootLsParser.parse(lines.get(i));
+            if (entry == null) {
+                continue;
+            }
+            if (!showHidden && entry.name.startsWith(".")) {
+                continue;
+            }
+            entries.add(entry);
+        }
+        return entries;
     }
 
     public static ArrayList<String> listFiles(String path, boolean showhidden) {
-        ArrayList<String> mDirContent = new ArrayList<>();
-        BufferedReader in;
-
-        try {
-            in = execute("ls -a " + getCommandLineString(path));
-
-            String line;
-            while ((line = in.readLine()) != null) {
-                if (!showhidden) {
-                    if (line.charAt(0) != '.')
-                        mDirContent.add(path + "/" + line);
-                } else {
-                    mDirContent.add(path + "/" + line);
-                }
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
+        ArrayList<String> mDirContent = new ArrayList<String>();
+        List<RootLsParser.Entry> entries = listEntries(path, showhidden);
+        if (entries == null) {
+            return mDirContent;
         }
-
+        for (int i = 0; i < entries.size(); i++) {
+            mDirContent.add(RootPaths.join(path, entries.get(i).name));
+        }
         return mDirContent;
     }
 
     public static BufferedReader findFiles(String path, String query) {
-        ArrayList<String> mDirContent = new ArrayList<>();
-        BufferedReader in = null;
-
-        try {
-            in = execute("find " + getCommandLineString(path) + " -type f -iname " + '*' + getCommandLineString(query) + '*' + " -exec ls -ls {} \\;");
-        } catch (Exception e) {
-            e.printStackTrace();
+        RootShell.Result result = RootShell.run("find " + RootPaths.quote(path)
+                + " -iname " + RootPaths.quote("*" + (query == null ? "" : query) + "*")
+                + " -exec ls -ld {} \\;");
+        if (!result.isSuccess() && result.stdout.length() == 0) {
+            return null;
         }
+        return readerFor(result.stdout);
+    }
 
-        return in;
+    private static BufferedReader readerFor(String text) {
+        try {
+            return new BufferedReader(new InputStreamReader(
+                    new ByteArrayInputStream(text.getBytes("UTF-8")),
+                    "UTF-8"));
+        } catch (Exception e) {
+            return new BufferedReader(new InputStreamReader(
+                    new ByteArrayInputStream(text.getBytes())));
+        }
+    }
+
+    public static List<RootLsParser.Entry> findEntries(String path, String query) {
+        ArrayList<RootLsParser.Entry> entries = new ArrayList<RootLsParser.Entry>();
+        BufferedReader reader = findFiles(path, query);
+        if (reader == null) {
+            return entries;
+        }
+        try {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                RootLsParser.Entry entry = RootLsParser.parse(line);
+                if (entry != null) {
+                    entries.add(entry);
+                }
+            }
+        } catch (IOException e) {
+            Log.e(TAG, "Search failed in " + path, e);
+        } finally {
+            try {
+                reader.close();
+            } catch (IOException ignored) {
+            }
+        }
+        return entries;
     }
 
     public static ArrayList<String> findFile(String path, String query) {
-        ArrayList<String> mDirContent = new ArrayList<>();
-        BufferedReader in;
-
-        try {
-            in = execute("find " + getCommandLineString(path) + " -type f -iname " + '*' + getCommandLineString(query) + '*' + " -exec ls -a {} \\;");
-
-            String line;
-            while ((line = in.readLine()) != null) {
-                mDirContent.add(line);
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
+        ArrayList<String> mDirContent = new ArrayList<String>();
+        List<RootLsParser.Entry> entries = findEntries(path, query);
+        for (int i = 0; i < entries.size(); i++) {
+            mDirContent.add(entries.get(i).name);
         }
-
         return mDirContent;
+    }
+
+    public static boolean exists(String path) {
+        RootShell.Result result = RootShell.run("ls -ld " + RootPaths.quote(path));
+        return result.isSuccess() && result.stdout.trim().length() > 0;
+    }
+
+    public static boolean isDirectory(String path) {
+        RootLsParser.Entry entry = stat(path);
+        return entry != null && entry.isDirectoryLike();
+    }
+
+    public static RootLsParser.Entry stat(String path) {
+        RootShell.Result result = RootShell.run("ls -ld " + RootPaths.quote(path));
+        if (!result.isSuccess()) {
+            return null;
+        }
+        List<String> lines = result.stdoutLines();
+        for (int i = 0; i < lines.size(); i++) {
+            RootLsParser.Entry entry = RootLsParser.parse(lines.get(i));
+            if (entry != null) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    public static boolean canAccessRoot() {
+        return RootShell.hasRootAccess();
     }
 
     // Create Directory with root
     public static boolean createRootdir(String parentPath, String name) {
-        File dir = new File(parentPath + File.separator + name);
-        if (dir.exists())
+        String path = RootPaths.join(parentPath, name);
+        if (exists(path)) {
             return false;
+        }
 
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(parentPath, "rw");
-
-            execute("mkdir " + getCommandLineString(dir.getAbsolutePath()));
-            return true;
+            ensureWritable(parentPath);
+            return RootShell.run("mkdir " + RootPaths.quote(path)).isSuccess() && exists(path);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "mkdir failed: " + path, e);
         }
 
         return false;
@@ -156,19 +243,16 @@ public class RootCommands {
 
     // Create file with root
     public static boolean createRootFile(String parentPath, String name) {
-        File dir = new File(parentPath + File.separator + name);
-
-        if (dir.exists())
+        String path = RootPaths.join(parentPath, name);
+        if (exists(path)) {
             return false;
+        }
 
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(parentPath, "rw");
-
-            execute("touch " + getCommandLineString(dir.getAbsolutePath()));
-            return true;
+            ensureWritable(parentPath);
+            return RootShell.run("touch " + RootPaths.quote(path)).isSuccess() && exists(path);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "touch failed: " + path, e);
         }
 
         return false;
@@ -177,14 +261,14 @@ public class RootCommands {
     // Move or Copy with Root Access using RootTools library
     public static boolean moveCopyRoot(String old, String newDir) {
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(newDir, "rw");
-
-            execute("cp -fr " + getCommandLineString(old) + " "
-                    + getCommandLineString(newDir));
-            return true;
+            ensureWritable(newDir);
+            String destination = newDir;
+            if (isDirectory(newDir)) {
+                destination = RootPaths.join(newDir, new File(old).getName());
+            }
+            return RootShell.run("cp -fr " + RootPaths.quote(old) + " " + RootPaths.quote(destination)).isSuccess();
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "copy failed", e);
         }
         return false;
     }
@@ -193,21 +277,17 @@ public class RootCommands {
     // oldName = currentDir + "/" + selected Item
     // name = new name
     public static boolean renameRootTarget(String path, String oldname, String name) {
-        File file = new File(path + File.separator + oldname);
-        File newf = new File(path + File.separator + name);
-
-        if (name.length() < 1)
+        if (name == null || name.length() < 1) {
             return false;
+        }
 
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(path, "rw");
-
-            execute("mv " + getCommandLineString(file.getAbsolutePath()) + " "
-                    + getCommandLineString(newf.getAbsolutePath()));
-            return true;
+            ensureWritable(path);
+            String from = RootPaths.join(path, oldname);
+            String to = RootPaths.join(path, name);
+            return RootShell.run("mv " + RootPaths.quote(from) + " " + RootPaths.quote(to)).isSuccess();
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "rename failed", e);
         }
 
         return false;
@@ -217,21 +297,16 @@ public class RootCommands {
     // oldName = currentDir + "/" + selected Item
     // name = new name
     public static boolean renameRootTarget(RootFile before, RootFile after) {
-        File file = new File(before.getParent() + File.separator + before.getName());
-        File newf = new File(after.getParent() + File.separator + after.getName());
-
-        if (after.getName().length() < 1)
+        if (after.getName().length() < 1) {
             return false;
+        }
 
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(before.getPath(), "rw");
-
-            execute("mv " + getCommandLineString(file.getAbsolutePath()) + " "
-                    + getCommandLineString(newf.getAbsolutePath()));
-            return true;
+            ensureWritable(before.getParent());
+            return RootShell.run("mv " + RootPaths.quote(before.getAbsolutePath()) + " "
+                    + RootPaths.quote(after.getAbsolutePath())).isSuccess();
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "rename failed", e);
         }
 
         return false;
@@ -240,132 +315,88 @@ public class RootCommands {
     // Delete file with root
     public static boolean deleteFileRoot(String path) {
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(path, "rw");
-
-            if (new File(path).isDirectory()) {
-                execute("rm -f -r " + getCommandLineString(path));
-            } else {
-                execute("rm -r " + getCommandLineString(path));
-            }
-            return true;
+            ensureWritable(path);
+            return RootShell.run("rm -rf " + RootPaths.quote(path)).isSuccess() && !exists(path);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "delete failed: " + path, e);
         }
         return false;
     }
 
-    // Check if system is mounted
-    private static boolean readReadWriteFile() {
-        File mountFile = new File("/proc/mounts");
-        StringBuilder procData = new StringBuilder();
-        if (mountFile.exists()) {
+    private static void ensureWritable(String path) {
+        if (path == null) {
+            return;
+        }
+        if (isMountedReadWrite(path)) {
+            return;
+        }
+        try {
+            RootTools.remount(path, "rw");
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to remount " + path, e);
+        }
+        String parent = new File(path).getParent();
+        if (parent != null) {
             try {
-                FileInputStream fis = new FileInputStream(mountFile.toString());
-                DataInputStream dis = new DataInputStream(fis);
-                BufferedReader br = new BufferedReader(new InputStreamReader(
-                        dis));
-                String data;
-                while ((data = br.readLine()) != null) {
-                    procData.append(data).append("\n");
-                }
-
-                br.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-                return false;
+                RootTools.remount(parent, "rw");
+            } catch (Exception ignored) {
             }
+        }
+    }
 
-            String[] tmp = procData.toString().split("\n");
-            for (String aTmp : tmp) {
-                // Kept simple here on purpose different devices have
-                // different blocks
-                if (aTmp.contains("/dev/block")
-                        && aTmp.contains("/system")) {
-                    if (aTmp.contains("rw")) {
-                        // system is rw
-                        return true;
-                    } else if (aTmp.contains("ro")) {
-                        // system is ro
-                        return false;
-                    } else {
-                        return false;
+    // Check if the mount that contains path is writable
+    private static boolean isMountedReadWrite(String path) {
+        File mountFile = new File("/proc/mounts");
+        if (!mountFile.exists()) {
+            return false;
+        }
+
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new InputStreamReader(new FileInputStream(mountFile)));
+            String bestMount = null;
+            String bestLine = null;
+            String data;
+            while ((data = br.readLine()) != null) {
+                String[] parts = data.split(" ");
+                if (parts.length < 4) {
+                    continue;
+                }
+                String mountPoint = parts[1].replace("\\040", " ");
+                if (path.equals(mountPoint) || path.startsWith(mountPoint.endsWith("/") ? mountPoint : mountPoint + "/")
+                        || "/".equals(mountPoint)) {
+                    if (bestMount == null || mountPoint.length() > bestMount.length()) {
+                        bestMount = mountPoint;
+                        bestLine = data;
                     }
                 }
             }
-        }
-        return false;
-    }
-
-    private static boolean containsIllegals(String toExamine) {
-        // checks for "+" sign so the program doesn't throw an error when its
-        // not erroring.
-        Pattern pattern = Pattern.compile("[+]");
-        Matcher matcher = pattern.matcher(toExamine);
-        return matcher.find();
-    }
-
-    private static BufferedReader execute(String cmd) {
-        BufferedReader reader;
-        try {
-            Process process = Runtime.getRuntime().exec("su");
-            DataOutputStream os = new DataOutputStream(
-                    process.getOutputStream());
-            os.writeBytes(cmd + "\n");
-            os.writeBytes("exit\n");
-            reader = new BufferedReader(new InputStreamReader(
-                    process.getInputStream()));
-            String err = (new BufferedReader(new InputStreamReader(
-                    process.getErrorStream()))).readLine();
-            os.flush();
-
-            if (process.waitFor() != 0 || (!"".equals(err) && null != err)
-                    && !containsIllegals(err)) {
-                Log.e("Root Error, cmd: " + cmd, err);
-                return null;
+            if (bestLine == null) {
+                return false;
             }
-            return reader;
+            String[] parts = bestLine.split(" ");
+            String options = parts[3];
+            return options.startsWith("rw,") || options.equals("rw") || options.contains(",rw,") || options.endsWith(",rw");
         } catch (Exception e) {
-            e.printStackTrace();
-        }
-        return null;
-    }
-
-    private static InputStream openFile(String cmd) {
-        InputStream inputStream;
-        try {
-            Process process = Runtime.getRuntime().exec("su");
-            DataOutputStream os = new DataOutputStream(
-                    process.getOutputStream());
-            os.writeBytes(cmd + "\n");
-            os.writeBytes("exit\n");
-            inputStream = process.getInputStream();
-            String err = (new BufferedReader(new InputStreamReader(
-                    process.getErrorStream()))).readLine();
-            os.flush();
-
-            if (process.waitFor() != 0 || (!"".equals(err) && null != err)
-                    && !containsIllegals(err)) {
-                Log.e("Root Error, cmd: " + cmd, err);
-                return null;
+            Log.w(TAG, "Unable to read mounts", e);
+            return false;
+        } finally {
+            if (br != null) {
+                try {
+                    br.close();
+                } catch (IOException ignored) {
+                }
             }
-            return inputStream;
-        } catch (Exception e) {
-            e.printStackTrace();
         }
-        return null;
     }
 
     public static boolean changeGroupOwner(File file, String owner, String group) {
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(file.getAbsolutePath(), "rw");
-
-            execute("chown " + owner + "." + group + " "
-                    + getCommandLineString(file.getAbsolutePath()));
-            return true;
+            ensureWritable(file.getAbsolutePath());
+            return RootShell.run("chown " + owner + "." + group + " "
+                    + RootPaths.quote(file.getAbsolutePath())).isSuccess();
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "chown failed", e);
         }
 
         return false;
@@ -373,41 +404,30 @@ public class RootCommands {
 
     public static boolean applyPermissions(File file, Permissions permissions) {
         try {
-            if (!readReadWriteFile())
-                RootTools.remount(file.getAbsolutePath(), "rw");
-
-            execute("chmod " + Permissions.toOctalPermission(permissions) + " "
-                    + getCommandLineString(file.getAbsolutePath()));
-            return true;
+            ensureWritable(file.getAbsolutePath());
+            return RootShell.run("chmod " + Permissions.toOctalPermission(permissions) + " "
+                    + RootPaths.quote(file.getAbsolutePath())).isSuccess();
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "chmod failed", e);
         }
 
         return false;
     }
 
     public static String[] getFileProperties(File file) {
-        BufferedReader in;
-        String[] info = null;
-        String line;
-
-        try {
-            in = execute("ls -l "
-                    + getCommandLineString(file.getAbsolutePath()));
-
-            while ((line = in.readLine()) != null) {
-                info = getAttrs(line);
-            }
-            in.close();
-        } catch (Exception e) {
-            e.printStackTrace();
+        RootShell.Result result = RootShell.run("ls -ld " + RootPaths.quote(file.getAbsolutePath()));
+        if (!result.isSuccess()) {
+            return null;
         }
-
-        return info;
+        List<String> lines = result.stdoutLines();
+        if (lines.isEmpty()) {
+            return null;
+        }
+        return getAttrs(lines.get(0));
     }
 
     private static String[] getAttrs(String string) {
-        if (string.length() < 44) {
+        if (string.length() < 10) {
             throw new IllegalArgumentException("Bad ls -l output: " + string);
         }
         final char[] chars = string.toCharArray();
@@ -441,13 +461,9 @@ public class RootCommands {
         return results;
     }
 
-    public static long getTimeinMillis(String date){
-        long timeInMillis = 0;
-        try {
-            timeInMillis = simpledateformat.parse(date).getTime();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-        return timeInMillis;
+    public static long getTimeinMillis(String date) {
+        RootLsParser.Entry dummy = RootLsParser.parse(
+                "-rw-r--r-- 1 root root 0 " + date + " dummy");
+        return dummy == null ? 0 : dummy.lastModified;
     }
 }
